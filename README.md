@@ -11,7 +11,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 > 面向昇腾 NPU 矩阵计算的性能仿真与分块策略搜索工具。
 
-SimNPU 是 CANN 社区 Intelligent Transportation System SIG 维护的矩阵计算仿真项目。项目围绕昇腾 NPU 的 AI Core、多级存储、数据搬运和矩阵分块机制建立性能模型，在不依赖实际 NPU 设备的情况下，估算不同矩阵形状和分块配置下的执行周期与时延，并提供 `fast`、`bayes` 和 `exhaustive` 三种搜索模式。
+SimNPU 是 CANN 社区 Intelligent Transportation System SIG 维护的矩阵计算仿真项目。项目围绕昇腾 NPU 的 AI Core、多级存储、数据搬运和矩阵分块机制建立性能模型，在不依赖实际 NPU 设备的情况下，估算不同矩阵形状和分块配置下的执行周期与时延，并提供 `fast`、`bayes` 和 `exhaustive` 三种搜索模式，可用于优化 NPU 的设计参数。
 
 ## 项目概述
 
