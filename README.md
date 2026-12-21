@@ -97,9 +97,18 @@ SimNPU 是 Python 仿真程序，正常运行不要求安装 CANN Toolkit，也�
 
 如新增其他昇腾硬件配置，应同步提供硬件参数来源、字段说明、效率曲线及相应验证结果。
 
+## ⬇ 源码下载
+
+```bash
+git clone https://gitcode.com/cann/its-matrix-computation.git
+cd its-matrix-computation
+```
+
+如需复现实验或测试结果，请记录所使用的分支和 Commit ID。
+
 ## 环境准备
 
-建议在 Python 虚拟环境中安装依赖：
+完成源码下载后，请在项目根目录下执行以下命令。建议使用 Python 虚拟环境安装项目依赖，以避免与系统环境中的其他依赖产生冲突。
 
 ```bash
 python -m venv .venv
@@ -116,15 +125,6 @@ python -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
-
-## ⬇ 源码下载
-
-```bash
-git clone https://gitcode.com/cann/its-matrix-computation.git
-cd its-matrix-computation
-```
-
-如需复现实验或测试结果，请记录所使用的分支和 Commit ID。
 
 ## 快速入门
 
