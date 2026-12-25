@@ -74,6 +74,10 @@ class Concat(Operator):
 
     def __call__(self, input1: Tensor, input2: Tensor, concat_dim: int) -> Tensor:
         assert len(input1.shape) == len(input2.shape)
+        rank = len(input1.shape)
+        if not -rank <= concat_dim < rank:
+            raise ValueError("concat_dim is out of range for the input rank")
+        concat_dim %= rank
         for i in range(len(input1.shape)):
             if i != concat_dim:
                 assert input1.shape[i] == input2.shape[i]

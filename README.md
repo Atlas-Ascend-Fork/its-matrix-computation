@@ -315,6 +315,8 @@ its-matrix-computation/
 
 `Transpose(input, permute)` 要求每个输入轴恰好出现一次，负轴先按 rank 归一化。例如 `[1, 0]` 与 `[-1, 0]` 都将 `[2, 3]` 转为 `[3, 2]`；重复轴、越界轴或轴数不匹配抛出 `ValueError`。
 
+`Concat(input1, input2, concat_dim)` 的轴范围为 `[-rank, rank)`；负轴按 `concat_dim + rank` 归一化。两个 `[2, 3]` 张量沿 `-1` 拼接得到 `[2, 6]`，越界轴抛出 `ValueError`。
+
 ## 数据与配置
 
 ### 硬件配置
