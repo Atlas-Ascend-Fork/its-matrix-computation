@@ -14,11 +14,12 @@ def size_of_list(list: List):
         result *= i
     return result
 
-def size(list):
-    if isinstance(list, List):     
-        return size_of_list(list)
+
+def size(value):
+    if isinstance(value, (list, tuple)):
+        return size_of_list(value)
     else:
-        return list.size
+        return value.size
 
 def closest_factors(n):
     x = int(n**0.5)
