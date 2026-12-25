@@ -27,6 +27,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 ### Fixed
 
+- 修复 Matmul 忽略 910B1 配置中 FP16 矩阵算力、MEM1 容量和带宽的问题。支持指定配置文件并校验必填字段，保留默认仿真结果（#16）。
 - 先按 rank 归一化现有负轴索引，再确认每个轴恰好出现一次；非法、重复或越界轴统一抛 ValueError，增加 CPU 回归测试并说明规则。
 - 修正 L1 到 L0A/L0B 带宽效率曲线中丢失小数点的测量值。
 

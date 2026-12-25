@@ -5,12 +5,74 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
+import json
+import math
+from pathlib import Path
+
+
+DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / "data" / "npu_910B1.json"
+# Reference points for the existing 910B1 compute and tiled DMA models.
+_REFERENCE_FP16_TFLOPS = 353.0
+_REFERENCE_MEM1_GBPS = 1600.0
+
+
+def _positive_number(profile, field):
+    value = profile
+    for key in field.split("."):
+        if not isinstance(value, dict) or key not in value:
+            raise ValueError(f"Missing hardware profile field: {field}")
+        value = value[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{field} must be finite and positive")
+    return value
+
+
+def _load_profile(profile_path):
+    """Return the compute scale, MEM1 capacity in bytes and bandwidth in GB/s."""
+    path = DEFAULT_PROFILE if profile_path is None else Path(profile_path)
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8-sig"), parse_int=float)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid hardware profile {path}: {exc}") from exc
+    tflops = _positive_number(profile, "matrix.float16.tflops")
+    mem1_gbps = _positive_number(profile, "mem1.GBps")
+    mem1_bytes = _positive_number(profile, "mem1.GiB") * 1024**3
+    compute_scale = tflops / _REFERENCE_FP16_TFLOPS
+    if compute_scale == 0 or not math.isfinite(tflops * 1e12):
+        raise ValueError("matrix.float16.tflops is out of range")
+    if mem1_gbps / _REFERENCE_MEM1_GBPS == 0 or not math.isfinite(mem1_gbps * 1e9):
+        raise ValueError("mem1.GBps is out of range")
+    if not math.isfinite(mem1_bytes) or mem1_bytes < 1:
+        raise ValueError("mem1.GiB must represent at least one byte and fit in range")
+    return compute_scale, int(mem1_bytes), mem1_gbps
+
+
+def _profile_property(legacy_name):
+    """Expose a writable alias without changing the stored HardwareSpec fields."""
+    def read(spec):
+        return getattr(spec, legacy_name)
+
+    def write(spec, value):
+        setattr(spec, legacy_name, value)
+
+    return property(read, write)
+
+
 class HardwareSpec:
-    def __init__(self):
+    cube_macs_per_core = _profile_property("CUBE_MACS_PER_CORE")
+    mem_capacity = _profile_property("MEM_CAPACITY")
+
+    def __init__(self, profile_path=None):
+        """Load the FP16 throughput and MEM1 settings from a JSON profile."""
+        compute_scale, mem1_bytes, mem1_gbps = _load_profile(profile_path)
+
         self.CUBE_UTILIZATION=0.97       #0.97在95组数据上拟合得最好！！！！！
         self.L2_CACHE_HIT_RATE=1
         self.AI_CORE_COUNT = 24
-        self.CUBE_MACS_PER_CORE = 4096
+        # Preserve the fitted utilization and scale the per-core compute rate.
+        self.cube_macs_per_core = 4096 * compute_scale
         # For backward compatibility: use per-core number here
         self.CUBE_MACS_PER_CYCLE = self.CUBE_MACS_PER_CORE
         self.CHIP_MACS_PER_CYCLE = self.CUBE_MACS_PER_CORE * self.AI_CORE_COUNT
@@ -38,7 +100,7 @@ class HardwareSpec:
         self.MIN_ACCESS['EXT']  = self.MIN_ACCESS['Chip']
 
         # Capacities
-        self.MEM_CAPACITY      = 64 * 1024**3
+        self.mem_capacity = mem1_bytes
         self.L2_CAPACITY       = 192 * 1024**2
         self.L1_CAPACITY       = 1   * 1024**2
         self.L0A_CAPACITY      = 64  * 1024
@@ -49,7 +111,13 @@ class HardwareSpec:
         self.ABDFF_CAPACITY    = 512
         self.AccumDFF_CAPACITY = 512
 
-        # I/O bandwidth (bytes/cycle)
+        self._init_bandwidth(mem1_gbps)
+        self._init_cache_policy()
+
+    def _init_bandwidth(self, mem1_gbps):
+        """Initialize transfer rates in bytes per cycle for this profile."""
+        dma_scale = mem1_gbps / _REFERENCE_MEM1_GBPS
+
         def tbps_to_bpc(tbps: float) -> float:
             return (tbps * 1e12) / self.CLOCK_FREQ
         def gbps_to_bpc(gbps: float) -> float:
@@ -64,12 +132,17 @@ class HardwareSpec:
         l1_to_l0a_bpc  = gbps_to_bpc(440.0)
         l1_to_l0b_bpc  = gbps_to_bpc(220.0)
         dram_to_l2_bpc = tbps_to_bpc(0.130) #占位值！！！
-        mem1 = gbps_to_bpc(1600) #根据calculon实测
+        # Tiled Matmul uses a fitted per-core transfer rate, whereas Roofline
+        # consumes the aggregate MEM1 bandwidth directly.
+        reference_dma = (
+            self.L2_CACHE_HIT_RATE * l2_to_l1_bpc
+            + (1 - self.L2_CACHE_HIT_RATE) * dram_to_l1_bpc
+        )
 
         self.IO_BW = {
-            'MEM1': float(mem1),
+            'MEM1': gbps_to_bpc(mem1_gbps),
             'Bigger DRAM→L1':float(bigger_dram_to_l1_bpc),
-            'Real DRAM→L1':self.L2_CACHE_HIT_RATE*float(l2_to_l1_bpc)+(1-self.L2_CACHE_HIT_RATE)*float(dram_to_l1_bpc), #！！！！！
+            'Real DRAM→L1': reference_dma * dma_scale,
             'DRAM→L1': float(dram_to_l1_bpc),
             'DRAM→L2': float(dram_to_l2_bpc),
             'L2→L1'  : float(l2_to_l1_bpc),
@@ -94,7 +167,8 @@ class HardwareSpec:
             'UB→L1'  : float(self.MIN_ACCESS['L1']),
         }
 
-        # L2 cache policy
+    def _init_cache_policy(self):
+        """Initialize the L2 policy and calibrated efficiency curves."""
         self.L2_ASSOCIATIVITY = 8
         self.L2_INPUT_RATIO   = 0.8
         self.L2_FIXED_HIT_RATE = 0.95
@@ -104,4 +178,6 @@ class HardwareSpec:
         self.MEM_MB_EFF_CURVE = [(128,0.98),(32,0.95),(8,0.90),(1,0.75),(0,0.50)]
         self.COMPUTE_EFF_BIAS = 1.10
         self.MEM_EFF_BIAS     = 1.20
+
+
 HW = HardwareSpec()

@@ -220,7 +220,7 @@ B: [1600, 1096]
 - L2 相关带宽影响；
 - 外部存储与结果写回路径。
 
-硬件核心数量、频率、存储容量、访问粒度和理论带宽等参数由配置文件加载。
+Matmul 从硬件配置文件读取 FP16 矩阵算力、MEM1 容量和带宽。核心数量、时钟频率和访问粒度等参数仍由 `src/hardware.py` 定义。
 
 ### 矩阵分块与调度
 
@@ -297,7 +297,7 @@ its-matrix-computation/
 
 ### `src/hardware.py`
 
-加载和描述 AI Core 数量、时钟频率、多级存储容量、访问粒度、理论带宽和效率曲线等硬件参数。
+加载 FP16 矩阵算力和 MEM1 参数，并定义 AI Core 数量、时钟频率、片上存储容量和访问粒度等模型参数。
 
 ### `src/modules.py`
 
@@ -319,7 +319,15 @@ its-matrix-computation/
 
 ### 硬件配置
 
-`data/npu_910B1.json` 保存默认仿真目标的硬件参数。修改配置前应确认字段单位、参数来源和合理范围。
+`HardwareSpec()` 根据源码位置读取 `data/npu_910B1.json`。命令行使用模块导入时创建的 `HW`，修改文件后需重新运行命令。以下三个字段必填，均须为有限正数。
+
+| 字段 | 910B1 默认值 | 用途 |
+| --- | --- | --- |
+| `matrix.float16.tflops` | 353 TFLOP/s | 按相对默认算力的比例调整每核每周期的 MAC 数，保留原有利用率。 |
+| `mem1.GBps` | 1600 GB/s | Roofline 和矩阵向量乘直接使用总带宽，分块仿真按相对默认带宽的比例调整读写速率。 |
+| `mem1.GiB` | 64 GiB | 按 1 GiB = 2³⁰ 字节换算为 `MEM_CAPACITY`。仅修改容量不会改变时延估算。 |
+
+在 Python 中可用 `spec = HardwareSpec(profile_path="my_profile.json")` 加载其他配置，并将 `spec` 传给 `model.roofline_model(spec)` 或 `model.compile_and_simulate(spec, compile_mode="fast")`。这些调整沿用 910B1 的效率曲线和分块模型，其他设备的精度仍需实测验证。
 
 ### 带宽效率曲线
 
