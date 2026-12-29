@@ -23,7 +23,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 ### Changed
 
-- 暂无。
+- 将 IO_BW 中按字节/周期给出的假设带宽与访问粒度分离，保留默认数值并记录待标定路径（#22）。
 
 ### Fixed
 

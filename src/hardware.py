@@ -15,6 +15,24 @@ DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / "data" / "npu_910B1.json
 _REFERENCE_FP16_TFLOPS = 353.0
 _REFERENCE_MEM1_GBPS = 1600.0
 
+# Legacy model defaults in bytes/cycle (d9664fc). These paths have no
+# documented hardware measurements. Access granularity only governs alignment.
+_ASSUMED_BANDWIDTH_BPC = {
+    'AccumDFF→L0C': 210.0,
+    'L0C→AccumDFF': 210.0,
+    'L0C→L2': 86.0,
+    'DRAM→EXT': 32.0,
+    'EXT→DRAM': 32.0,
+    'L2→L0C': 110.0,
+    'L0A→L1': 512.0,
+    'L0B→L1': 512.0,
+    'L1→L0C': 512.0,
+    'L0C→L1': 20.0,
+    'L0C→UB': 512.0,
+    'UB→L0C': 512.0,
+    'UB→L1': 32.0,
+}
+
 
 def _positive_number(profile, field):
     value = profile
@@ -148,23 +166,8 @@ class HardwareSpec:
             'L2→L1'  : float(l2_to_l1_bpc),
             'L1→L0A' : float(l1_to_l0a_bpc),
             'L1→L0B' : float(l1_to_l0b_bpc),
-            # 这些带宽不用先除以时钟频率，转换成每周期带宽吗？？？
-            'AccumDFF→L0C': 210.0,
-            'L0C→AccumDFF': 210.0,
-
-            'L0C→L2' : 86.0, #占位值！！！
             'L2→DRAM': float(dram_to_l2_bpc),
-            'DRAM→EXT': 32.0, # 占位值！！！
-            'EXT→DRAM': 32.0, # 占位值！！！
-
-            'L2→L0C' : 110.0,
-            'L0A→L1' : float(self.MIN_ACCESS['L0A']),
-            'L0B→L1' : float(self.MIN_ACCESS['L0B']),
-            'L1→L0C' : float(self.MIN_ACCESS['L0C']),
-            'L0C→L1' : 20.0,
-            'L0C→UB' : float(self.MIN_ACCESS['L0C']),
-            'UB→L0C' : float(self.MIN_ACCESS['L0C']),
-            'UB→L1'  : float(self.MIN_ACCESS['L1']),
+            **_ASSUMED_BANDWIDTH_BPC,
         }
 
     def _init_cache_policy(self):
