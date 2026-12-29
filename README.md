@@ -341,6 +341,8 @@ its-matrix-computation/
 
 ### `src/new_matmul_threemode.py`
 
+`Matmul` 接收 `[..., M, K] × [K, N]`，所有前置维度共享同一个二维右矩阵。左输入至少二维，右输入恰好二维，且 K 必须相等。违反形状约束会抛出 `ValueError`，数据类型不匹配会抛出 `TypeError`。逐批独立的三维右矩阵不能按共享权重估算。
+
 实现 `Matmul` 仿真模型、Roofline 估算以及 `fast`、`bayes`、`exhaustive` 三种分块搜索逻辑。
 
 ### `src/test_new_matmul_threemode.py`

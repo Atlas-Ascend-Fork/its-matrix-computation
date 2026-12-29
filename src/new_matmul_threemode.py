@@ -67,19 +67,25 @@ class Matmul(Operator):
         
 
     def __call__(self, input1: Tensor, input2: Tensor) -> Tensor:
-        # [bs, M, K] * [K, N] = [bs, M, N]
-        assert self.data_type == input1.data_type
-        assert self.data_type == input2.data_type
-        self.input1_shape = input1.shape
-        self.input2_shape = input2.shape
+        """Model [..., M, K] × [K, N] with one shared right matrix."""
+        if input1.data_type != self.data_type or input2.data_type != self.data_type:
+            raise TypeError("Both inputs must match the Matmul data type")
+        if len(input1.shape) < 2:
+            raise ValueError("Matmul requires a left input of rank at least 2")
+        if len(input2.shape) != 2:
+            raise ValueError(
+                "Matmul requires a shared 2-D right matrix [K, N]. "
+                "Use BatchMatMul for paired 3-D inputs."
+            )
+        if input1.shape[-1] != input2.shape[0]:
+            raise ValueError("Matmul inner dimensions K must match")
+
+        self.input1_shape = list(input1.shape)
+        self.input2_shape = list(input2.shape)
         self.M = size(self.input1_shape[:-1])
         self.K = self.input1_shape[-1]
-        assert self.input2_shape[-2] == self.K
         self.N = self.input2_shape[-1]
-        if len(self.input1_shape) == 2:
-            self.output_shape = [self.M, self.N]
-        else:
-            self.output_shape = self.input1_shape[:-1] + [self.N]
+        self.output_shape = self.input1_shape[:-1] + [self.N]
         output = Tensor(self.output_shape, self.data_type)
         self.computational_graph = self.ComputationalGraph(
             self.M, self.N, self.K, self.data_type
