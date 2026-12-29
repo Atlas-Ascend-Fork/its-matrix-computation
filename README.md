@@ -312,6 +312,7 @@ FixPipe 写回路径在当前模型中采用简化处理，仅保留主要成本
 its-matrix-computation/
 ├── src/
 │   ├── new_matmul_threemode.py       # Matmul 仿真与三种分块搜索逻辑
+│   ├── batch_matmul.py               # 独立 FP16 批量矩阵乘法模型
 │   ├── test_new_matmul_threemode.py  # 测试和性能评估入口
 │   ├── hardware.py                   # NPU 硬件结构与参数加载
 │   ├── modules.py                    # 计算、IO 与缓存等仿真模块
@@ -348,6 +349,25 @@ its-matrix-computation/
 `Matmul` 接收 `[..., M, K] × [K, N]`，所有前置维度共享同一个二维右矩阵。左输入至少二维，右输入恰好二维，且 K 必须相等。违反形状约束会抛出 `ValueError`，数据类型不匹配会抛出 `TypeError`。逐批独立的三维右矩阵不能按共享权重估算。
 
 实现 `Matmul` 仿真模型、Roofline 估算以及 `fast`、`bayes`、`exhaustive` 三种分块搜索逻辑。
+
+### `src/batch_matmul.py`
+
+`BatchMatMul` 模拟独立的 FP16 矩阵对 `[B,M,K] × [B,K,N] → [B,M,N]`。两侧批次必须相同，维度均为正整数。只支持 NN 布局，不自动广播。返回的 `Tensor` 描述输出形状，不执行数值乘法。
+
+在 `src` 目录中运行以下 Python 示例。
+
+```python
+from batch_matmul import BatchMatMul
+from utils import Tensor, data_type_dict
+
+op = BatchMatMul(data_type_dict["fp16"])
+out = op(Tensor([4, 64, 32]), Tensor([4, 32, 16]))
+print(out.shape, op.flop_count, op.io_count)  # [4, 64, 16] 262144 28672
+print(op.roofline_model()[-1] * 1e6, "us")
+print(op.compile_and_simulate(compile_mode="fast") * 1e6, "us")
+```
+
+计算量按 `2BMNK` FLOPs，逻辑读写量按 `2B(MK+KN+MN)` 字节计。Roofline 按整批的逻辑字节数查效率曲线。串行参考对一个矩阵搜索一次，再将时延乘以 B，支持 `fast` 和 `exhaustive`，单位为秒。单行或单列沿用现有 Matmul 的 GEMV 估算。逻辑数据量不包括分块引起的重复搬运。
 
 ### `src/test_new_matmul_threemode.py`
 

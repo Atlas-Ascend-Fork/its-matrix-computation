@@ -17,6 +17,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 ### Added
 
+- 新增独立 FP16 BatchMatMul 的形状推导、逻辑读写量、Roofline 与串行时延估算。
+
 - 新增 `CONTRIBUTING.md`，说明贡献流程、Issue 创建规范、PR 提交规范、测试要求和交付件清单。
 - 新增 `SECURITY.md`，说明运行用户建议、文件权限、构建与运行安全、公网地址声明和漏洞报告机制。
 - 增加 QA-SIG 文档完备性相关说明。
