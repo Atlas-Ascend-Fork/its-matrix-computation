@@ -5,7 +5,7 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-from utils import size, Tensor, DataType
+from utils import size, Tensor, DataType, dimension_property, normalize_dimension
 from typing import List, Tuple, Dict
 from operators import Operator
 from tile_search import LOOP_ORDERS, bayes_mapping, candidate_tiles
@@ -163,10 +163,12 @@ class Matmul(Operator):
                         yield m, n, k
 
     class ComputationalGraph:
+        dim_m = dimension_property("M")
+        dim_n = dimension_property("N")
+        dim_k = dimension_property("K")
+
         def __init__(self, M: int, N: int, K: int, data_type: DataType):
-            self.M = M
-            self.N = N
-            self.K = K
+            self.dim_m, self.dim_n, self.dim_k = M, N, K
             self.data_type = data_type
 
         def display(self):
@@ -177,6 +179,10 @@ class Matmul(Operator):
 
     # 搜索参数仅描述 L1 分块大小和循环顺序。
     class Mapping:
+        l1_tile_m = dimension_property("l1_tile_M")
+        l1_tile_n = dimension_property("l1_tile_N")
+        l1_tile_k = dimension_property("l1_tile_K")
+
         def __init__(
             self,
             l1_tile_M: int,
@@ -184,9 +190,9 @@ class Matmul(Operator):
             l1_tile_K: int,
             l1_loop_order: str,
         ):
-            self.l1_tile_M = l1_tile_M
-            self.l1_tile_N = l1_tile_N
-            self.l1_tile_K = l1_tile_K
+            self.l1_tile_m = l1_tile_M
+            self.l1_tile_n = l1_tile_N
+            self.l1_tile_k = l1_tile_K
             self.l1_loop_order = l1_loop_order
 
         def display(self):
@@ -564,8 +570,8 @@ class Matmul(Operator):
             self.compute_cycle_count = self.simulate_l1_tile_compute_cycle_count(M, N, K, data_type, mapping, chip_type)
             
 
+        @staticmethod
         def simulate_l1_tile_compute_cycle_count(
-            self,
             M: int,
             N: int,
             K: int,
@@ -579,13 +585,14 @@ class Matmul(Operator):
                 公式：
                 L1容量 ≥ (A元素+B元素+C元素) × 数据类型字节数 × 2
                 （//2 是因为双缓冲需要两倍空间）'''
+            M, N, K = map(normalize_dimension, (M, N, K))
             assert (
                 M * K + K * N + M * N  # A(M×K)+B(K×N)+C(M×N)的总元素数
                 <= chip_type.L1_CAPACITY // data_type.word_size // 2
             )
             # 每个分块在单个核心上计算，跨核并行由批次调度处理。
             '''2. 计算周期核心逻辑'''
-            flop_count = 2 * self.M * self.K * self.N
+            flop_count = 2 * M * K * N
             compute_cycle_count = ceil(
                 flop_count/(chip_type.CUBE_MACS_PER_CORE*2*chip_type.CUBE_UTILIZATION)
             )

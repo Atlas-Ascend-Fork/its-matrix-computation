@@ -5,14 +5,33 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
+from math import prod
+from numbers import Integral
+from operator import index
 from typing import List
 
 
+def normalize_dimension(value):
+    """Widen fixed-width integer scalars before arithmetic, without coercing bool or float."""
+    if not isinstance(value, int) and isinstance(value, Integral):
+        # NumPy also registers time intervals as Integral, but they cannot index an axis.
+        return index(value)
+    return value
+
+
+def dimension_property(legacy_name):
+    """Normalize an axis on assignment and keep its existing public storage name."""
+    def read(instance):
+        return getattr(instance, legacy_name)
+
+    def write(instance, value):
+        setattr(instance, legacy_name, normalize_dimension(value))
+
+    return property(read, write)
+
+
 def size_of_list(list: List):
-    result = 1
-    for i in list:
-        result *= i
-    return result
+    return prod(map(normalize_dimension, list))
 
 
 def size(value):
@@ -41,7 +60,13 @@ class Tensor:
     def __init__(
         self, shape: List, data_type=data_type_dict["fp16"]
     ) -> None:
-        self.shape = shape
-        self.size = size(shape)
+        if isinstance(shape, (list, tuple)):
+            # Operators also use individual axes, not just the element count.
+            dims = map(normalize_dimension, shape)
+            self.shape = tuple(dims) if isinstance(shape, tuple) else list(dims)
+            self.size = prod(self.shape)
+        else:
+            self.shape = shape
+            self.size = size(shape)
         self.data_type = data_type
         
