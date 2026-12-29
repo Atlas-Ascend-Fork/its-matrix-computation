@@ -8,6 +8,7 @@
 from utils import size, Tensor, DataType
 from typing import List, Tuple, Dict
 from operators import Operator
+from tile_search import LOOP_ORDERS, bayes_mapping, candidate_tiles
 from hardware import HardwareSpec, HW # 全局硬件实例
 from modules import device as _device, L2_CACHE_MGR
 from math import ceil, log2, floor
@@ -209,244 +210,34 @@ class Matmul(Operator):
             compile_mode: str = "exhaustive",
             n_calls: int = 80,          # [新增] bayes 模式专用参数
         ):
-            min_cycle_count = 2**63 - 1
-            best_mapping = None
-            M = self.computational_graph.M
-            N = self.computational_graph.N
-            K = self.computational_graph.K
-            io_bw   = chip_type.IO_BW
-            macs_pc = chip_type.CUBE_MACS_PER_CORE
-            core_count = chip_type.AI_CORE_COUNT
-            clock_freq = chip_type.CLOCK_FREQ
-
-            # 选择候选 tile 的辅助：满足 L1 容量且占用率 >= 60%
-            L1_elems_cap = chip_type.L1_CAPACITY // self.data_type.word_size // 2
-            def ok_tile(m, n, k):
-                elems = m*n + n*k + m*k
-                if elems > L1_elems_cap:
-                    return False
-                occ = elems / max(1, L1_elems_cap)
-                return occ >= 0.60
-
-            loop_orders = ["mkn", "nkm", "mnk", "nmk", "knm", "kmn"]
-
-            # ------------------------------------------------------------------
-            # 所有模式共用：M==1 或 N==1 时直接走 roofline，不做分块搜索
-            # ------------------------------------------------------------------
-            if (M == 1 or N == 1):
-                total_io_count = (M * K + N * K + M * N) * self.data_type.word_size
-                traffic_size_kb = total_io_count / 1024
-                OUT2L1_efficiency_roofline = 0.2
-                for size, eff in self.OUT2L1_eff_roofline_list:
-                    if traffic_size_kb >= size:
-                        OUT2L1_efficiency_roofline = eff
-                    else:
-                        break
-                io_latency = total_io_count / (chip_type.IO_BW['MEM1'] * clock_freq * OUT2L1_efficiency_roofline)
-                total_flop_count = 2 * M * N * K
-                compute_latency = total_flop_count / (chip_type.CUBE_UTILIZATION * macs_pc * 2 * core_count * clock_freq)
-                self.latency = max(compute_latency, io_latency)
-                return self.latency
-
-            # ==================================================================
-            # 模式一：fast
-            # 候选来自 pow2 = [32, 64, 128, 256, 512]（来自 new_matmul.py）
-            # 全量穷举，速度最快
-            # ==================================================================
-            if compile_mode == "fast":
-                pow2 = [1 << i for i in range(5, 10)]  # [32, 64, 128, 256, 512]
-                def sort_candidates_fast(dim):
-                    cands = [x for x in pow2 if x <= max(32, dim)]
-                    cands.sort(key=lambda x: (dim % x != 0, -x))
-                    return cands
-                Ms = sort_candidates_fast(M)
-                Ns = sort_candidates_fast(N)
-                Ks = sort_candidates_fast(K)
-
-                for l1_tile_M in Ms:
-                    for l1_tile_N in Ns:
-                        for l1_tile_K in Ks:
-                            if not ok_tile(l1_tile_M, l1_tile_N, l1_tile_K):
-                                continue
-                            for l1_loop_order in loop_orders:
-                                mapping = self.Mapping(l1_tile_M, l1_tile_N, l1_tile_K, l1_loop_order)
-                                cycles = self.simulate(self.computational_graph, mapping, chip_type)
-                                if cycles < min_cycle_count:
-                                    min_cycle_count = cycles
-                                    best_mapping = mapping
-
-                # 兜底：放宽占用率约束，只要不超容量就行
-                if best_mapping is None:
-                    for l1_tile_M in Ms:
-                        for l1_tile_N in Ns:
-                            for l1_tile_K in Ks:
-                                elems = l1_tile_M*l1_tile_N + l1_tile_N*l1_tile_K + l1_tile_M*l1_tile_K
-                                if elems > L1_elems_cap:
-                                    continue
-                                for l1_loop_order in loop_orders:
-                                    mapping = self.Mapping(l1_tile_M, l1_tile_N, l1_tile_K, l1_loop_order)
-                                    cycles = self.simulate(self.computational_graph, mapping, chip_type)
-                                    if cycles < min_cycle_count:
-                                        min_cycle_count = cycles
-                                        best_mapping = mapping
-
-            # ==================================================================
-            # 模式二：exhaustive
-            # 候选为 16 的倍数，上限 = floor(dim/16)*16（即不超过 dim 的最大 16 倍数）
-            # 全量穷举，搜索空间最大，结果最精确
-            # ==================================================================
-            elif compile_mode == "exhaustive":
-                def sort_candidates_mul16(dim):
-                    max_tile = (dim // 16) * 16  # 不超过 dim 的最大 16 倍数
-                    max_tile = max(16, max_tile)
-                    cands = list(range(16, max_tile + 1, 16))
-                    cands.sort(key=lambda x: (dim % x != 0, -x))
-                    return cands
-                Ms = sort_candidates_mul16(M)
-                Ns = sort_candidates_mul16(N)
-                Ks = sort_candidates_mul16(K)
-
-                total_combinations = len(Ms) * len(Ns) * len(Ks) * len(loop_orders)
-                print(f"[exhaustive] 候选空间: M×N×K×order = "
-                      f"{len(Ms)}×{len(Ns)}×{len(Ks)}×{len(loop_orders)} = {total_combinations}", flush=True)
-
-                for l1_tile_M in Ms:
-                    for l1_tile_N in Ns:
-                        for l1_tile_K in Ks:
-                            if not ok_tile(l1_tile_M, l1_tile_N, l1_tile_K):
-                                continue
-                            for l1_loop_order in loop_orders:
-                                mapping = self.Mapping(l1_tile_M, l1_tile_N, l1_tile_K, l1_loop_order)
-                                cycles = self.simulate(self.computational_graph, mapping, chip_type)
-                                if cycles < min_cycle_count:
-                                    min_cycle_count = cycles
-                                    best_mapping = mapping
-
-                # 兜底：放宽占用率约束
-                if best_mapping is None:
-                    for l1_tile_M in Ms:
-                        for l1_tile_N in Ns:
-                            for l1_tile_K in Ks:
-                                elems = l1_tile_M*l1_tile_N + l1_tile_N*l1_tile_K + l1_tile_M*l1_tile_K
-                                if elems > L1_elems_cap:
-                                    continue
-                                for l1_loop_order in loop_orders:
-                                    mapping = self.Mapping(l1_tile_M, l1_tile_N, l1_tile_K, l1_loop_order)
-                                    cycles = self.simulate(self.computational_graph, mapping, chip_type)
-                                    if cycles < min_cycle_count:
-                                        min_cycle_count = cycles
-                                        best_mapping = mapping
-
-            # ==================================================================
-            # 模式三：bayes
-            # 候选为 16 的倍数，上限 = floor(dim/16)*16
-            # 预过滤合法 tile，用 scikit-optimize 贝叶斯优化搜索
-            # n_calls 由外部传入（默认 80）
-            # ==================================================================
-            elif compile_mode == "bayes":
-                def sort_candidates_mul16(dim):
-                    max_tile = (dim // 16) * 16
-                    max_tile = max(16, max_tile)
-                    cands = list(range(16, max_tile + 1, 16))
-                    cands.sort(key=lambda x: (dim % x != 0, -x))
-                    return cands
-                Ms = sort_candidates_mul16(M)
-                Ns = sort_candidates_mul16(N)
-                Ks = sort_candidates_mul16(K)
-
-                # 预过滤：只保留满足 ok_tile 的组合
-                valid_tiles = [
-                    (m, n, k)
-                    for m in Ms for n in Ns for k in Ks
-                    if ok_tile(m, n, k)
-                ]
-                print(f"[贝叶斯] 有效 tile 组合数: {len(valid_tiles)} / "
-                      f"{len(Ms)*len(Ns)*len(Ks)}（总候选）", flush=True)
-
-                if not valid_tiles:
-                    # 没有合法 tile，兜底：放宽占用率
-                    valid_tiles = [
-                        (m, n, k)
-                        for m in Ms for n in Ns for k in Ks
-                        if (m*n + n*k + m*k) <= L1_elems_cap
-                    ]
-                    print(f"[贝叶斯] 放宽约束后有效 tile 组合数: {len(valid_tiles)}", flush=True)
-
-                if not valid_tiles:
-                    raise ValueError(f"[贝叶斯] M={M},N={N},K={K} 下找不到任何合法 tile，请检查 L1 容量设置")
-
-                _call_counter = [0]
-
-                def _bayes_objective(params):
-                    _call_counter[0] += 1
-                    tile_idx, lo_idx = params
-                    l1_tile_M, l1_tile_N, l1_tile_K = valid_tiles[int(tile_idx)]
-                    l1_loop_order = loop_orders[int(lo_idx)]
-                    mapping = self.Mapping(l1_tile_M, l1_tile_N, l1_tile_K, l1_loop_order)
-                    cycles = float(self.simulate(self.computational_graph, mapping, chip_type))
-                    print(
-                        f"[贝叶斯 #{_call_counter[0]:03d}] "
-                        f"tile=({l1_tile_M:5d},{l1_tile_N:5d},{l1_tile_K:5d}) "
-                        f"order={l1_loop_order}  cycles={cycles:.0f}",
-                        flush=True,
-                    )
-                    return cycles
-
-                try:
-                    from skopt import gp_minimize
-                    from skopt.space import Integer
-
-                    space = [
-                        Integer(0, len(valid_tiles) - 1, name='tile_idx'),
-                        Integer(0, len(loop_orders) - 1,  name='lo_idx'),
-                    ]
-                    n_initial_points = min(15, len(valid_tiles), n_calls)
-
-                    result = gp_minimize(
-                        _bayes_objective,
-                        space,
-                        n_calls=n_calls,
-                        n_initial_points=n_initial_points,
-                        random_state=42,
-                        noise=1e-10,
-                        acq_func="EI",
-                    )
-
-                    best_lat_us = int(result.fun) / clock_freq * 1e6
-                    best_tile   = valid_tiles[int(result.x[0])]
-                    best_order  = loop_orders[int(result.x[1])]
-
-                    print(f"[贝叶斯 完成] 共评估 {_call_counter[0]} 次", flush=True)
-                    print(f"[贝叶斯 最优分块策略] tile_M={best_tile[0]}, tile_N={best_tile[1]}, tile_K={best_tile[2]}", flush=True)
-                    print(f"[贝叶斯 循环顺序] {best_order}", flush=True)
-                    print(f"[贝叶斯 预估执行时间] {best_lat_us:.3f} μs  ({int(result.fun)} cycles)", flush=True)
-                    print(f"[贝叶斯 收敛曲线] call -> best_cycles_so_far:", flush=True)
-                    best_so_far = float('inf')
-                    for i, v in enumerate(result.func_vals):
-                        if v < best_so_far:
-                            best_so_far = v
-                            print(f"  #{i+1:03d}: {best_so_far:.0f}", flush=True)
-
-                    min_cycle_count = int(result.fun)
-                    best_mapping = self.Mapping(best_tile[0], best_tile[1], best_tile[2], best_order)
-
-                except ImportError:
-                    print("[贝叶斯] scikit-optimize 未安装，请执行: pip install scikit-optimize", flush=True)
-                    raise
-                except Exception as e:
-                    print(f"[贝叶斯] 运行异常: {e}", flush=True)
-                    raise
-
-            else:
-                raise ValueError(f"compile_mode '{compile_mode}' 不支持，请选择 'fast' / 'exhaustive' / 'bayes'")
-
-            self.best_mapping = best_mapping
-            self.best_cycle_count = min_cycle_count
-            self.best_latency = min_cycle_count / clock_freq
-            self.latency = self.best_latency
+        graph = self.computational_graph
+        shape = (graph.M, graph.N, graph.K)
+        if graph.M == 1 or graph.N == 1:
+            self.latency = self._vector_latency(chip_type)
             return self.latency
+        if compile_mode not in ("fast", "exhaustive", "bayes"):
+            raise ValueError(f"compile_mode '{compile_mode}' 不支持，请选择 'fast' / 'exhaustive' / 'bayes'")
 
-    
+        capacity = chip_type.L1_CAPACITY // self.data_type.word_size // 2
+        tiles = candidate_tiles(shape, capacity, compile_mode)
+        if compile_mode == "bayes":
+            valid = list(tiles)
+            if not valid:
+                raise ValueError(f"[贝叶斯] M={graph.M},N={graph.N},K={graph.K} 下找不到任何合法 tile，请检查 L1 容量设置")
+
+            def evaluate(tile, order):
+                return self.simulate(graph, self.Mapping(*tile, order), chip_type)
+
+            tile, order, cycles = bayes_mapping(valid, evaluate, n_calls, chip_type.CLOCK_FREQ)
+            mapping = self.Mapping(*tile, order)
+        else:
+            mapping, cycles = self._enumerate_tiles(tiles, chip_type)
+        self.best_mapping = mapping
+        self.best_cycle_count = cycles
+        self.best_latency = cycles / chip_type.CLOCK_FREQ
+        self.latency = self.best_latency
+        return self.latency
+
     def simulate(
             self,
             computational_graph: ComputationalGraph,
@@ -723,6 +514,32 @@ class Matmul(Operator):
             return total_cycles
 
     
+    def _enumerate_tiles(self, tiles, chip_type):
+        best_cycles = 2**63 - 1
+        best_mapping = None
+        for tile in tiles:
+            for order in LOOP_ORDERS:
+                mapping = self.Mapping(*tile, order)
+                cycles = self.simulate(self.computational_graph, mapping, chip_type)
+                if cycles < best_cycles:
+                    best_cycles = cycles
+                    best_mapping = mapping
+        return best_mapping, best_cycles
+
+    def _vector_latency(self, chip_type):
+        graph = self.computational_graph
+        m, n, k = graph.M, graph.N, graph.K
+        total_bytes = (m * k + n * k + m * n) * self.data_type.word_size
+        efficiency = 0.2
+        for threshold, factor in self.OUT2L1_eff_roofline_list:
+            if total_bytes / 1024 < threshold:
+                break
+            efficiency = factor
+        io_latency = total_bytes / (chip_type.IO_BW["MEM1"] * chip_type.CLOCK_FREQ * efficiency)
+        rate = chip_type.CUBE_UTILIZATION * chip_type.CUBE_MACS_PER_CORE * 2
+        compute_latency = 2 * m * n * k / (rate * chip_type.AI_CORE_COUNT * chip_type.CLOCK_FREQ)
+        return max(compute_latency, io_latency)
+
     class L1TileSimulator:
         '''初始化一个L1缓存级分块，并立即计算其在硬件上的执行周期。'''
         def __init__(

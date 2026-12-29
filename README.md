@@ -146,6 +146,8 @@ python src/test_new_matmul_threemode.py --mode fast
 python src/test_new_matmul_threemode.py --mode bayes --n_calls 100
 ```
 
+当只有一个合法分块时，按固定顺序评估最多 `min(n_calls, 6)` 种不同的循环顺序，保留已评估顺序中周期最少的一种。可用 `--mode bayes --shape 16,16,16 --n_calls 5` 验证。
+
 `n_calls` 用于设置贝叶斯搜索调用次数。增加调用次数通常会扩大搜索过程，但也会增加运行时间。
 
 ### 4. Exhaustive 模式

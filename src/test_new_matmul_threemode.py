@@ -16,6 +16,8 @@ Usage (optional):
 """
 
 import argparse
+import logging
+import sys
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import pandas as pd
@@ -342,4 +344,6 @@ def main():
     
 
 if __name__ == "__main__":
+    logging.basicConfig(format="%(message)s", stream=sys.stdout)
+    logging.getLogger("tile_search").setLevel(logging.INFO)
     main()
