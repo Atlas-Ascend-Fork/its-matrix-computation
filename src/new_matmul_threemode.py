@@ -79,7 +79,6 @@ class Matmul(Operator):
         )
         self.flop_count = 2 * self.M * self.K * self.N
         self.io_count = (self.M * self.K + self.K * self.N + self.M * self.N)*self.data_type.word_size
-        # print(f'{self.M}, {self.N}, {self.K}')
         return output
     
 
@@ -100,13 +99,12 @@ class Matmul(Operator):
             else:
                 break  # 已排序，后续值更大，直接跳出
         
-        io_latency=self.io_count/ (chip_type.IO_BW['MEM1']*OUT2L1_efficiency*clock_freq) #io带宽 #float16所以乘2  self.data_type.word_size！！！
+        # io_count 已按数据类型换算为字节，分母为每秒有效传输字节数。
+        io_latency = self.io_count / (chip_type.IO_BW['MEM1'] * OUT2L1_efficiency * clock_freq)
         '''---'''
        
         self.roofline_latency = max(
-            # 计算计算受限延迟：总FLOPs / 硬件每周期FLOPs能力 ！！！
             cube_latency,
-            # 计算有效内存带宽
             io_latency
         )
         return self.flop_count, chip_type.CUBE_UTILIZATION*macs_pc*2*core_count*clock_freq, cube_latency, io_latency, self.roofline_latency
@@ -164,7 +162,7 @@ class Matmul(Operator):
                 f"M: {self.M}, N: {self.N}, K: {self.K}, word_size(B): {self.data_type.word_size}"
             )
 
-    #暂时先省去L0分块
+    # 搜索参数仅描述 L1 分块大小和循环顺序。
     class Mapping:
         def __init__(
             self,
@@ -198,17 +196,17 @@ class Matmul(Operator):
         return list(permutations)
     
     # ================================================================
-    # [修改] compile_and_simulate 重构为三模式：
-    #   fast      : pow2 候选 [32,64,128,256,512]，快速穷举（来自 new_matmul.py）
+    # 三种分块搜索模式
+    #   fast      使用预设的 2 的幂次候选
     #   exhaustive: 16 的倍数候选（上限=dim 向下取整到 16 的倍数），全量穷举
     #   bayes     : 同 exhaustive 候选空间，贝叶斯优化（scikit-optimize）
-    # 新增参数 n_calls：bayes 模式的最大评估次数（默认 80）
+    # n_calls 限制 Bayes 模式的评估次数。
     # ================================================================
     def compile_and_simulate(
             self,
             chip_type:'HardwareSpec' = HW,
             compile_mode: str = "exhaustive",
-            n_calls: int = 80,          # [新增] bayes 模式专用参数
+            n_calls: int = 80,
         ):
         graph = self.computational_graph
         shape = (graph.M, graph.N, graph.K)
@@ -361,8 +359,6 @@ class Matmul(Operator):
                     nsz = (N_r if (nj == tiles_N-1 and N_r) else l1N)
                     MN_size[(mi,nj)] = msz * nsz
 
-            # ---- DMA 带宽常数（与原逻辑一致：平均到 24 核） ----
-
             # ---- 批次状态（集合实现） ----
             prev_read_mk: set = set()
             prev_read_kn: set = set()
@@ -430,12 +426,9 @@ class Matmul(Operator):
 
                             flg = edge_flags(mi2, nj2, kk2)
                             cc_val = CC[flg]
-                            # L1到L0A/LOB的read周期
+                            # 分块计算耗时包含 Cube 计算和 L1 到 L0A/L0B 的搬运周期。
+                            # 预计算的向量累加开销 RC 未计入批次耗时。
                             cc_val += READ_L1_TO_L0[flg]
-                            #不确定vector这块加不加
-                            # if kk2 > 0:
-                            #     rc_val = RC[edge_flags_mn(mi2, nj2)]
-                            #     cc_val += rc_val
                             if cc_val > cur_max_compute:
                                 cur_max_compute = cc_val
 
@@ -551,8 +544,8 @@ class Matmul(Operator):
             mapping: "Matmul.Mapping",
             chip_type: 'HardwareSpec' = HW,
         ):
-            # print(f'L1 tile: {M} {N} {K}')
-            self.M = M  #其实赋值的是l1_tile_M！！！！！！！！！！！
+            # 使用当前 L1 分块的实际尺寸，包括边界分块。
+            self.M = M
             self.N = N
             self.K = K
             self.compute_cycle_count = self.simulate_l1_tile_compute_cycle_count(M, N, K, data_type, mapping, chip_type)
@@ -577,11 +570,11 @@ class Matmul(Operator):
                 M * K + K * N + M * N  # A(M×K)+B(K×N)+C(M×N)的总元素数
                 <= chip_type.L1_CAPACITY // data_type.word_size // 2
             )
-            # 删去了脉动阵列并行度校验！！！！！
+            # 每个分块在单个核心上计算，跨核并行由批次调度处理。
             '''2. 计算周期核心逻辑'''
             flop_count = 2 * self.M * self.K * self.N
             compute_cycle_count = ceil(
                 flop_count/(chip_type.CUBE_MACS_PER_CORE*2*chip_type.CUBE_UTILIZATION)
-            ) #AI_corecount记得删掉，之前除以24，导致cube时间过小！！！！！
+            )
 
             return compute_cycle_count

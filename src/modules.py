@@ -74,7 +74,6 @@ class ComputeModule:
 
 class IOModule:
     def _uplift_factor(self, key: str, aligned: int) -> float: #根据传输路径和对齐后的传输大小，计算 “长突发传输提升因子”（传输块越大，效率越高，用因子体现）。
-        # 原有的长突发提升逻辑
         rules = {
             'DRAM→L2':   [(2*1024*1024, 1.25), (8*1024*1024, 1.50)],# DRAM到L2：2MB时因子1.25，8MB时1.50
             'L2→DRAM':   [(2*1024*1024, 1.20), (8*1024*1024, 1.40)],# L2到DRAM：2MB时1.20，8MB时1.40
@@ -83,7 +82,8 @@ class IOModule:
             'L2→L1':     [(512*1024,     1.10), (2*1024*1024, 1.25)],# L2到L1：512KB时1.10，2MB时1.25
         }
         uplift = 1.0
-        for th, fac in rules.get(key, []): #只有当aligned大于等于某个阈值时，才会应用对应的提升因子，最终取最大满足条件的因子！！！？？？
+        # 阈值按传输量升序排列，使用最后一个满足条件的提升因子。
+        for th, fac in rules.get(key, []):
             if aligned >= th:
                 uplift = fac
         return uplift
@@ -186,7 +186,7 @@ class InputOutputL2Cache:
         # Per-line costs
         l2_to_l1 = device.io.load(self.block_size, 'L2', 'L1')
         dram_to_l2 = device.io.load(self.block_size, 'DRAM', 'L2')
-        #DOUBLE_BUFFER是这样的吗？？？
+        # 开启双缓冲时假设两段传输重叠，关闭时累加两段传输的周期。
         use_db = getattr(HW, 'MTE2_DOUBLE_BUFFER', True)
         miss_cost = max(dram_to_l2, l2_to_l1) if use_db else (dram_to_l2 + l2_to_l1)
 
@@ -231,36 +231,6 @@ class InputOutputL2Cache:
             self.pending_writes.clear()
             return cycles
 
-'''
-# 旧L2Cache实现，暂时不删以防万一
-class L2Cache:
-    """单核 L2 Cache，集合关联命中模型"""
-    def __init__(self):
-        self.cache = SetAssociativeCache(
-            capacity = HW.L2_CAPACITY,
-            block_size = HW.MIN_ACCESS['L2'],
-            assoc = HW.L2_ASSOCIATIVITY
-        )
-
-    def read(self, address: int, size: int) -> float:
-        total = 0.0
-        lines = (size + self.cache.block_size - 1) // self.cache.block_size
-        for i in range(lines):
-            # 真实地址 = 基地址 + 块内偏移
-            addr = address + i * self.cache.block_size
-            if self.cache.access(addr):
-                # 命中：L2-L1
-                total += device.io.load(self.cache.block_size, 'L2', 'L1')
-            else:
-                # 未命中：DRAM-L2 + L2-L1
-                total += device.io.load(self.cache.block_size, 'DRAM', 'L2')
-                total += device.io.load(self.cache.block_size, 'L2', 'L1')
-        return total
-
-    def write(self, size: int) -> float:
-        # 分配策略
-        return 0.0
-'''
 
 class L2CacheManager:
     """L2 Cache 管理器，按 core_id 分配分段管理的 L2 Cache"""

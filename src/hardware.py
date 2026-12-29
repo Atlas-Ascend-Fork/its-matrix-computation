@@ -80,13 +80,15 @@ def _profile_property(legacy_name):
 
 class HardwareSpec:
     cube_macs_per_core = _profile_property("CUBE_MACS_PER_CORE")
+    cube_utilization = _profile_property("CUBE_UTILIZATION")
     mem_capacity = _profile_property("MEM_CAPACITY")
 
     def __init__(self, profile_path=None):
         """Load the FP16 throughput and MEM1 settings from a JSON profile."""
         compute_scale, mem1_bytes, mem1_gbps = _load_profile(profile_path)
 
-        self.CUBE_UTILIZATION=0.97       #0.97在95组数据上拟合得最好！！！！！
+        # 历史模型在 95 组样本上拟合的利用率，沿用该系数进行仿真。
+        self.cube_utilization = 0.97
         self.L2_CACHE_HIT_RATE=1
         self.AI_CORE_COUNT = 24
         # Preserve the fitted utilization and scale the per-core compute rate.
@@ -100,7 +102,8 @@ class HardwareSpec:
         # AIC tick 的等效频率
         self.AIC_TICK_FREQ = self.CLOCK_FREQ * self.TICKS_PER_CYCLE
         self.ALIGN_COMPUTE_16 = False
-        self.total_vector_flops_per_cycle = 256 # 占位值，不一定准 ！！！！！ 
+        # 沿用旧模型的向量吞吐假设（FLOP/周期），缺少独立的设备标定记录。
+        self.total_vector_flops_per_cycle = 256
 
         self.MIN_ACCESS = {
             'Chip': 2,
@@ -140,16 +143,15 @@ class HardwareSpec:
             return (tbps * 1e12) / self.CLOCK_FREQ
         def gbps_to_bpc(gbps: float) -> float:
             return (gbps * 1e9) / self.CLOCK_FREQ
-        #这4个是每周期带宽，如果算原来的每秒还要用每周期带宽再乘回CLOCK_FREQ
-        #改动
-        # l2_to_l1_bpc   = tbps_to_bpc(4.07)
-        # dram_to_l2_bpc = tbps_to_bpc(1.35)
+        # 先将十进制 TB/s 或 GB/s 换算成字节/周期，再计算命中率加权带宽。
         l2_to_l1_bpc   = tbps_to_bpc(0.290)
-        dram_to_l1_bpc = tbps_to_bpc(0.120) #从130改成了
-        bigger_dram_to_l1_bpc = tbps_to_bpc(0.100)#无奈下先把带宽调大试试！！！！！
+        dram_to_l1_bpc = tbps_to_bpc(0.120)
+        # 保留历史模型中的大块传输速率假设，实际带宽需按传输规模标定。
+        bigger_dram_to_l1_bpc = tbps_to_bpc(0.100)
         l1_to_l0a_bpc  = gbps_to_bpc(440.0)
         l1_to_l0b_bpc  = gbps_to_bpc(220.0)
-        dram_to_l2_bpc = tbps_to_bpc(0.130) #占位值！！！
+        # DRAM 与 L2 两个方向共用历史模型的速率假设，尚未分方向标定。
+        dram_to_l2_bpc = tbps_to_bpc(0.130)
         # Tiled Matmul uses a fitted per-core transfer rate, whereas Roofline
         # consumes the aggregate MEM1 bandwidth directly.
         reference_dma = (
