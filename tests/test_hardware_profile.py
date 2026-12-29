@@ -6,6 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
+import copy
 import json
 import sys
 import tempfile
@@ -39,7 +40,10 @@ class HardwareProfileTests(unittest.TestCase):
         return HardwareSpec(self.path)
 
     def test_default_profile_preserves_910b1_estimate(self):
-        self.assertAlmostEqual(self.fast_latency(HW) * 1e6, 15.432770338037084, places=9)
+        legacy = copy.deepcopy(HW)
+        legacy.IO_BW["L2→DRAM"] = legacy.IO_BW["Real DRAM→L1"]
+        self.assertAlmostEqual(self.fast_latency(legacy) * 1e6, 15.432770338037084, places=9)
+        self.assertAlmostEqual(self.fast_latency(HW) * 1e6, 15.861418986685733, places=9)
         self.assertEqual(self.fast_latency(self.load_profile()), self.fast_latency(HW))
 
     def test_no_argument_constructor_reads_the_default_file(self):

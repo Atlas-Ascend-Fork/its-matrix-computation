@@ -5,8 +5,10 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
+from itertools import product
+from typing import NamedTuple
+
 from utils import size, Tensor, DataType, dimension_property, normalize_dimension
-from typing import List, Tuple, Dict
 from operators import Operator
 from tile_search import LOOP_ORDERS, bayes_mapping, candidate_tiles
 from hardware import HardwareSpec, HW # 全局硬件实例
@@ -49,6 +51,92 @@ def load_efficiency_dict(csv_path):
         row = invalid_factor.idxmax() + 2
         raise ValueError(f"{csv_path}: efficiency must be in (0, 1] at row {row}")
     return sorted(zip(sizes.astype(float), factors.astype(float)), key=lambda point: point[0])
+
+
+class _TileBatch(NamedTuple):
+    read_mk: set
+    read_kn: set
+    read_mn: set
+    write_mn: set
+    compute_cycles: float
+
+
+def _axis_tiles(length, block):
+    count, remainder = divmod(length, block)
+    tiles = [block] * count
+    if remainder:
+        tiles.append(remainder)
+    return tiles
+
+
+def _transfer_cycles(byte_count, bandwidth, profile, default):
+    efficiency = default
+    for threshold, factor in profile:
+        if byte_count / 1024 < threshold:
+            break
+        efficiency = factor
+    return byte_count / (bandwidth * efficiency)
+
+
+def _tile_costs(model, axes, word, chip):
+    # 每个轴只有完整块和尾块两种尺寸，最多预计算八种组合。
+    utilization = max(1e-6, float(getattr(chip, "CUBE_UTILIZATION", 1.0)))
+    macs = float(getattr(chip, "CUBE_MACS_PER_CORE", 4096))
+    costs = {}
+    for m, n, k in product(*(set(axis) for axis in axes)):
+        compute = ceil(m * n * k / (macs * utilization))
+        read_a = _transfer_cycles(m * k * word, chip.IO_BW["L1→L0A"], model.L12L0A_eff_list, 0.49)
+        read_b = _transfer_cycles(k * n * word, chip.IO_BW["L1→L0B"], model.L12L0B_eff_list, 0.79)
+        costs[m, n, k] = compute + max(read_a, read_b)
+    return costs
+
+
+def _tile_batches(indices, core_count):
+    active = []
+    for tile in indices:
+        active.append(tile)
+        if len(active) >= core_count:
+            yield active
+            active = []
+    if active:
+        yield active
+
+
+def _batch_traffic(tiles, axes, costs):
+    rows, cols, depths = axes
+    read_mk, read_kn, read_mn, write_mn = set(), set(), set(), set()
+    compute = 0
+    for i, j, k in tiles:
+        read_mk.add((i, k))
+        read_kn.add((k, j))
+        if k > 0:
+            read_mn.add((i, j))
+        write_mn.add((i, j))
+        compute = max(compute, costs[rows[i], cols[j], depths[k]])
+    return _TileBatch(read_mk, read_kn, read_mn, write_mn, compute)
+
+
+def _elements(pairs, rows, cols):
+    return sum(rows[i] * cols[j] for i, j in pairs)
+
+
+def _read_elements(current, previous, axes):
+    rows, cols, depths = axes
+    # 上一批仍驻留或正在写回的 C 不重复读取。
+    new_mn = current.read_mn - previous.read_mn - previous.write_mn
+    return (
+        _elements(current.read_mk - previous.read_mk, rows, depths)
+        + _elements(current.read_kn - previous.read_kn, depths, cols)
+        + _elements(new_mn, rows, cols)
+    )
+
+
+def _writeback_cycles(pairs, axes, word, chip, profile):
+    if not pairs:
+        return 0
+    byte_count = _elements(pairs, axes[0], axes[1]) * word
+    # 写回暂无独立效率曲线，沿用原有流量效率近似和 24 核带宽标定。
+    return ceil(_transfer_cycles(byte_count, 24 * chip.IO_BW["L2→DRAM"], profile, 0.2))
 
 
 class Matmul(Operator):
@@ -256,276 +344,37 @@ class Matmul(Operator):
         return self.latency
 
     def simulate(
-            self,
-            computational_graph: ComputationalGraph,
-            mapping: Mapping,
-            chip_type: 'HardwareSpec' = HW,
-        ) -> int:
+        self,
+        computational_graph: ComputationalGraph,
+        mapping: Mapping,
+        chip_type: "HardwareSpec" = HW,
+    ) -> float:
+        """Overlap each batch's reads with prior compute and drain pending writes."""
+        graph = computational_graph
+        word = graph.data_type.word_size
+        axes = (
+            _axis_tiles(graph.M, mapping.l1_tile_M),
+            _axis_tiles(graph.N, mapping.l1_tile_N),
+            _axis_tiles(graph.K, mapping.l1_tile_K),
+        )
+        costs = _tile_costs(self, axes, word, chip_type)
+        indices = self.generate_tile_loops(*(len(axis) for axis in axes), mapping.l1_loop_order)
+        previous = _TileBatch(set(), set(), set(), set(), 0)
+        total_cycles = 0
+        for tiles in _tile_batches(indices, chip_type.AI_CORE_COUNT):
+            current = _batch_traffic(tiles, axes, costs)
+            read_bytes = _read_elements(current, previous, axes) * word
+            read_cycles = ceil(_transfer_cycles(
+                read_bytes, 24 * chip_type.IO_BW["Real DRAM→L1"], self.OUT2L1_eff_list, 0.2
+            ))
+            pending = previous.write_mn - current.read_mn
+            write_cycles = _writeback_cycles(pending, axes, word, chip_type, self.OUT2L1_eff_list)
+            total_cycles += max(read_cycles, previous.compute_cycles) + write_cycles
+            previous = current
 
-            # 基本参数
-            M = computational_graph.M
-            N = computational_graph.N
-            K = computational_graph.K
-            word = computational_graph.data_type.word_size
+        tail = _writeback_cycles(previous.write_mn, axes, word, chip_type, self.OUT2L1_eff_list)
+        return total_cycles + (previous.compute_cycles + tail)
 
-            l1M = mapping.l1_tile_M
-            l1N = mapping.l1_tile_N
-            l1K = mapping.l1_tile_K
-
-            # 分块数与边界大小
-            M_t = M // l1M; M_r = M % l1M
-            N_t = N // l1N; N_r = N % l1N
-            K_t = K // l1K; K_r = K % l1K
-
-            tiles_M = (M_t + (1 if M_r else 0))
-            tiles_N = (N_t + (1 if N_r else 0))
-            tiles_K = (K_t + (1 if K_r else 0))
-
-            #  预计算每类 tile 的 compute 周期 & reduce 周期
-            util = max(1e-6, float(getattr(chip_type, 'CUBE_UTILIZATION', 1.0))) 
-            macs_pc = float(getattr(chip_type, 'CUBE_MACS_PER_CORE', 4096))
-            vec_pc  = max(1, int(getattr(chip_type, 'total_vector_flops_per_cycle', 128)))
-
-            def cc(m, n, k):
-                # ceil( M*N*K / (CUBE_MACS_PER_CORE * UTIL) )
-                return int(ceil((m*n*k) / (macs_pc * util)))
-
-            def rc(m, n):
-                # 归约周期：ceil(M*N / total_vector_flops_per_cycle)
-                return int(ceil((m*n) / vec_pc))
-            
-            def read_l1_to_l0(m,n,k):
-                #L1到L0A/LOB的read周期，属于MTE1
-                '''---'''
-                # 转换为KB
-                traffic_size_kb_L0A = m*k*word / 1024
-                # 查找对应的效率值（大于等于当前traffic_size_kb的最小key对应的效率）
-                L12L0A_efficiency = 0.49  # 默认值
-                for size, eff in self.L12L0A_eff_list:
-                    if traffic_size_kb_L0A  >= size:
-                        L12L0A_efficiency = eff
-                    else:
-                        break  # 已排序，后续值更大，直接跳出
-
-                read_l1_to_l0A_cycle=m*k*word/(chip_type.IO_BW['L1→L0A']*L12L0A_efficiency)
-                '''---'''
-                '''---'''
-                # 转换为KB
-                traffic_size_kb_L0B = k*n*word / 1024
-                # 查找对应的效率值（大于等于当前traffic_size_kb的最小key对应的效率）
-                L12L0B_efficiency = 0.79  # 默认值
-                for size, eff in self.L12L0B_eff_list:
-                    if traffic_size_kb_L0B  >= size:
-                        L12L0B_efficiency = eff
-                    else:
-                        break  # 已排序，后续值更大，直接跳出
-
-                read_l1_to_l0B_cycle=k*n*word/(chip_type.IO_BW['L1→L0B']*L12L0B_efficiency)
-                '''---'''
-                return max(read_l1_to_l0A_cycle,read_l1_to_l0B_cycle)
-
-            baseM = l1M
-            baseN = l1N
-            baseK = l1K
-            m_last = M_r if M_r else l1M
-            n_last = N_r if N_r else l1N
-            k_last = K_r if K_r else l1K
-
-            # 8类组合（含三边界）
-            CC = {
-                (0,0,0): cc(baseM, baseN, baseK),
-                (1,0,0): cc(m_last, baseN, baseK),
-                (0,1,0): cc(baseM, n_last, baseK),
-                (0,0,1): cc(baseM, baseN, k_last),
-                (1,1,0): cc(m_last, n_last, baseK),
-                (1,0,1): cc(m_last, baseN, k_last),
-                (0,1,1): cc(baseM, n_last, k_last),
-                (1,1,1): cc(m_last, n_last, k_last),
-            }
-            RC = {
-                (0,0): rc(baseM, baseN),
-                (1,0): rc(m_last, baseN),
-                (0,1): rc(baseM, n_last),
-                (1,1): rc(m_last, n_last),
-            }
-            #L1到L0A/LOB的read周期
-            READ_L1_TO_L0 = {
-                (0,0,0): read_l1_to_l0(baseM, baseN, baseK),
-                (1,0,0): read_l1_to_l0(m_last, baseN, baseK),
-                (0,1,0): read_l1_to_l0(baseM, n_last, baseK),
-                (0,0,1): read_l1_to_l0(baseM, baseN, k_last),
-                (1,1,0): read_l1_to_l0(m_last, n_last, baseK),
-                (1,0,1): read_l1_to_l0(m_last, baseN, k_last),
-                (0,1,1): read_l1_to_l0(baseM, n_last, k_last),
-                (1,1,1): read_l1_to_l0(m_last, n_last, k_last),
-            }
-
-            # ---- 预计算 tile 尺寸（用于 IO 统计） ----
-            MK_size, KN_size, MN_size = {}, {}, {}
-            for mi in range(tiles_M):
-                msz = (M_r if (mi == tiles_M-1 and M_r) else l1M)
-                for kk in range(tiles_K):
-                    ksz = (K_r if (kk == tiles_K-1 and K_r) else l1K)
-                    MK_size[(mi,kk)] = msz * ksz
-            for kk in range(tiles_K):
-                ksz = (K_r if (kk == tiles_K-1 and K_r) else l1K)
-                for nj in range(tiles_N):
-                    nsz = (N_r if (nj == tiles_N-1 and N_r) else l1N)
-                    KN_size[(kk,nj)] = ksz * nsz
-            for mi in range(tiles_M):
-                msz = (M_r if (mi == tiles_M-1 and M_r) else l1M)
-                for nj in range(tiles_N):
-                    nsz = (N_r if (nj == tiles_N-1 and N_r) else l1N)
-                    MN_size[(mi,nj)] = msz * nsz
-
-            # ---- 批次状态（集合实现） ----
-            prev_read_mk: set = set()
-            prev_read_kn: set = set()
-            prev_read_mn: set = set()
-            prev_write_mn: set = set()
-            prev_compute_cc  = 0
-
-            total_cycles = 0
-
-            def edge_flags(mi, nj, kk):
-                return (1 if (mi==tiles_M-1 and M_r) else 0,
-                        1 if (nj==tiles_N-1 and N_r) else 0,
-                        1 if (kk==tiles_K-1 and K_r) else 0)
-            def edge_flags_mn(mi, nj):
-                return (1 if (mi==tiles_M-1 and M_r) else 0,
-                        1 if (nj==tiles_N-1 and N_r) else 0)
-
-            # ---- 分块循环（按 loop_order 遍历） ----
-            active: list = []
-            for m in range(tiles_M) if mapping.l1_loop_order[0] == 'm' else \
-                            range(tiles_N) if mapping.l1_loop_order[0] == 'n' else \
-                            range(tiles_K):
-                for n in range(tiles_N) if mapping.l1_loop_order[1] == 'n' else \
-                                range(tiles_K) if mapping.l1_loop_order[1] == 'k' else \
-                                range(tiles_M):
-                    for k in range(tiles_K) if mapping.l1_loop_order[2] == 'k' else \
-                                    range(tiles_M) if mapping.l1_loop_order[2] == 'm' else \
-                                    range(tiles_N):
-                        # 将 (m,n,k) 映射回标准下标
-                        if mapping.l1_loop_order == 'mnk':
-                            mi, nj, kk = m, n, k
-                        elif mapping.l1_loop_order == 'mkn':
-                            mi, kk, nj = m, n, k
-                        elif mapping.l1_loop_order == 'nmk':
-                            nj, mi, kk = m, n, k
-                        elif mapping.l1_loop_order == 'nkm':
-                            nj, kk, mi = m, n, k
-                        elif mapping.l1_loop_order == 'knm':
-                            kk, nj, mi = m, n, k
-                        elif mapping.l1_loop_order == 'kmn':
-                            kk, mi, nj = m, n, k
-                        else:
-                            mi, nj, kk = m, n, k
-
-                        active.append((mi, nj, kk))
-
-                        # 批次未满且非最后一个 tile，继续攒批
-                        if not (len(active) >= chip_type.AI_CORE_COUNT or
-                                (mi == tiles_M-1 and nj == tiles_N-1 and kk == tiles_K-1)):
-                            continue
-
-                        # --- 统计当前批次 ---
-                        cur_mk: set = set()
-                        cur_kn: set = set()
-                        cur_mn_read: set = set()
-                        cur_mn_write: set = set()
-                        cur_max_compute = 0
-
-                        for (mi2, nj2, kk2) in active:
-                            cur_mk.add((mi2, kk2))
-                            cur_kn.add((kk2, nj2))
-                            if kk2 > 0:
-                                cur_mn_read.add((mi2, nj2))
-                            cur_mn_write.add((mi2, nj2))
-
-                            flg = edge_flags(mi2, nj2, kk2)
-                            cc_val = CC[flg]
-                            # 分块计算耗时包含 Cube 计算和 L1 到 L0A/L0B 的搬运周期。
-                            # 预计算的向量累加开销 RC 未计入批次耗时。
-                            cc_val += READ_L1_TO_L0[flg]
-                            if cc_val > cur_max_compute:
-                                cur_max_compute = cc_val
-
-                        # 新读取的数据量（排除上批缓存/写回中数据）
-                        new_mk = cur_mk - prev_read_mk
-                        new_kn = cur_kn - prev_read_kn
-                        blocked = prev_read_mn | prev_write_mn  # 避免 RAW
-                        new_mn = {pair for pair in cur_mn_read if pair not in blocked}
-
-                        cur_read_elems = 0
-                        for key in new_mk: cur_read_elems += MK_size[key]
-                        for key in new_kn: cur_read_elems += KN_size[key]
-                        for key in new_mn: cur_read_elems += MN_size[key]
-                        '''---'''
-                        # 转换为KB
-                        traffic_size_kb = cur_read_elems * word / 1024
-                        # 查找对应的效率值（大于等于当前traffic_size_kb的最小key对应的效率）
-                        OUT2L1_efficiency = 0.2  # 默认值
-                        for size, eff in self.OUT2L1_eff_list:
-                            if traffic_size_kb >= size:
-                                OUT2L1_efficiency = eff
-                            else:
-                                break  # 已排序，后续值更大，直接跳出
-                        
-                        cur_read_cycles = int(ceil((cur_read_elems * word) / (24*chip_type.IO_BW['Real DRAM→L1']*OUT2L1_efficiency)))
-                        '''---'''
-
-                        # 上一批次需要写回但本批不再复用的 C
-                        prev_write_only = prev_write_mn - cur_mn_read
-                        prev_write_elems = 0
-                        for key in prev_write_only: prev_write_elems += MN_size[key]
-                        '''---'''
-                        # 转换为KB
-                        traffic_size_kb = prev_write_elems * word / 1024
-                        # 查找对应的效率值（大于等于当前traffic_size_kb的最小key对应的效率）
-                        OUT2L1_efficiency = 0.2  # 默认值
-                        for size, eff in self.OUT2L1_eff_list:
-                            if traffic_size_kb >= size:
-                                OUT2L1_efficiency = eff
-                            else:
-                                break  # 已排序，后续值更大，直接跳出
-
-                        prev_write_cycles = int(ceil((prev_write_elems * word) / (24*chip_type.IO_BW['Real DRAM→L1']*OUT2L1_efficiency)))
-                        '''---'''
-
-                        total_cycles += max(cur_read_cycles, prev_compute_cc) + prev_write_cycles
-
-                        # 更新状态
-                        prev_compute_cc = cur_max_compute
-                        prev_read_mk = cur_mk
-                        prev_read_kn = cur_kn
-                        prev_read_mn = cur_mn_read
-                        prev_write_mn = cur_mn_write
-                        active.clear()
-
-            # 尾批：完成计算 + 写回
-            tail_write_elems = 0
-            for key in prev_write_mn:
-                tail_write_elems += MN_size[key]
-            
-            '''---'''
-            # 转换为KB
-            traffic_size_kb = tail_write_elems * word / 1024
-            # 查找对应的效率值（大于等于当前traffic_size_kb的最小key对应的效率）
-            OUT2L1_efficiency = 0.2  # 默认值
-            for size, eff in self.OUT2L1_eff_list:
-                if traffic_size_kb >= size:
-                    OUT2L1_efficiency = eff
-                else:
-                    break  # 已排序，后续值更大，直接跳出
-
-            tail_write_cycles = int(ceil((tail_write_elems * word) / (24*chip_type.IO_BW['Real DRAM→L1']*OUT2L1_efficiency)))
-            '''---'''
-
-            total_cycles += prev_compute_cc + tail_write_cycles
-            return total_cycles
-
-    
     def _enumerate_tiles(self, tiles, chip_type):
         best_cycles = 2**63 - 1
         best_mapping = None

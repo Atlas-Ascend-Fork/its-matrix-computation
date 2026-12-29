@@ -58,8 +58,8 @@ class EfficiencyProfileDecimalTests(unittest.TestCase):
 
     def test_repaired_points_change_their_tile_read_estimate(self):
         profiles = [
-            ((48, 16, 528), (48, 16, 528, "mnk"), "A", 337.7220550290167, 266.86676728745203),
-            ((16, 48, 304), (16, 48, 304, "mnk"), "B", 319.91158507812816, 116.02985752801251),
+            ((48, 16, 528), (48, 16, 528, "mnk"), "A", 339.7220550290167, 268.86676728745203),
+            ((16, 48, 304), (16, 48, 304, "mnk"), "B", 321.91158507812816, 118.02985752801251),
         ]
         for shape, mapping, target, expected, legacy in profiles:
             profile = (shape, mapping, target)
@@ -88,8 +88,8 @@ class EfficiencyProfileDecimalTests(unittest.TestCase):
         self.assertTrue(math.isfinite(cycles))
         self.assertGreater(cycles, 0.0)
         raw_cycles, _ = run(original_ratios=True)
-        self.assertAlmostEqual(raw_cycles, 3995.2052957023716, places=9)
-        self.assertAlmostEqual(cycles, 3995.5636363636363, places=9)
+        self.assertAlmostEqual(raw_cycles, 4038.2052957023716, places=9)
+        self.assertAlmostEqual(cycles, 4038.5636363636363, places=9)
         self.assertEqual(cycles, control_cycles)
         self.assertEqual(
             (mapping.l1_tile_M, mapping.l1_tile_N, mapping.l1_tile_K, mapping.l1_loop_order),
