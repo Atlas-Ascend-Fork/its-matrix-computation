@@ -57,6 +57,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
                     name="data/.*\.json"
                     desc="Strict JSON configuration files do not support comments"/>
                 <filteritem
+                    type="filename"
+                    name="矩阵向量乘维度.csv"
+                    desc="Explicit OAT.3 entry for GEMV data under the root LICENSE. The first row contains column names."/>
+                <filteritem
                     type="filepath"
                     name="data/.*\.csv"
                     desc="CSV measurement and matrix-shape data files do not use source-code license headers"/>

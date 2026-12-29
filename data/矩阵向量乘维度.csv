@@ -1,4 +1,4 @@
-Input Shapes,profiling,calculon,Compass roofline£¨original efficiency£©,Compass roofline2(calculon efficiency),IO_bytes,original result
+Input Shapes,profiling,calculon,Compass roofline(original efficiency),Compass roofline2(calculon efficiency),IO_bytes,original result
 "1,15168;15168,2496",129,63.12832,47.4009963,62.29768421,"77,826,048",17.9
 "1,8832;8832,3008",30,44.29749333,33.2615428,43.71463158,"53,305,856",12.1
 "1,12800;12800,12096",300,215.0745778,193.7909819,227.7260235,"618,168,320",38.6
