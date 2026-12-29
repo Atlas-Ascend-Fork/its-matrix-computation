@@ -33,16 +33,23 @@ root_dir = src_dir.parent
 DATA_DIR = root_dir / "data"
 
 
-# 读取OUT2L1_efficiency.csv并创建排序后的效率列表（traffic_size(KB)为键，efficiency为值）
 def load_efficiency_dict(csv_path):
-    # 使用pandas读取CSV文件
-    df = pd.read_csv(csv_path)
-    # 确保列名正确，选择需要的列并转换为float类型
-    eff_df = df[['traffic_size(KB)', 'efficiency']].astype(float)
-    # 按traffic_size(KB)从小到大排序
-    eff_df_sorted = eff_df.sort_values(by='traffic_size(KB)')
-    # 转换为列表形式便于后续查找（[(size1, eff1), (size2, eff2), ...]）
-    return list(zip(eff_df_sorted['traffic_size(KB)'], eff_df_sorted['efficiency']))
+    """Load traffic thresholds and efficiency factors in ascending size order."""
+    size_key = "traffic_size(KB)"
+    table = pd.read_csv(csv_path, usecols=[size_key, "efficiency"], dtype=str)
+    if table.empty:
+        raise ValueError(f"{csv_path}: empty efficiency profile")
+    sizes = pd.to_numeric(table[size_key], errors="coerce")
+    factors = pd.to_numeric(table["efficiency"], errors="coerce")
+    invalid_size = ~(sizes.ge(0) & sizes.lt(float("inf")))
+    if invalid_size.any():
+        raise ValueError(f"{csv_path}: invalid {size_key} at row {invalid_size.idxmax() + 2}")
+    invalid_factor = ~(factors.gt(0) & factors.le(1))
+    if invalid_factor.any():
+        row = invalid_factor.idxmax() + 2
+        raise ValueError(f"{csv_path}: efficiency must be in (0, 1] at row {row}")
+    return sorted(zip(sizes.astype(float), factors.astype(float)), key=lambda point: point[0])
+
 
 class Matmul(Operator):
     def __init__(self, data_type: DataType):

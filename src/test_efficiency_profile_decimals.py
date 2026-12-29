@@ -72,9 +72,14 @@ class EfficiencyProfileDecimalTests(unittest.TestCase):
                 self.assertGreater(repaired_cycles, legacy_cycles)
 
     def test_exhaustive_search_control_is_stable(self):
-        def run():
+        def run(original_ratios=False):
             model = Matmul(data_type_dict["fp16"])
             model(Tensor([256, 256]), Tensor([256, 256]))
+            if original_ratios:
+                raw = {60.0: 1.000309, 63.5: 1.000427}
+                model.L12L0B_eff_list[:] = [
+                    (size, raw.get(size, factor)) for size, factor in model.L12L0B_eff_list
+                ]
             model.compile_and_simulate(compile_mode="exhaustive")
             return model.best_cycle_count, model.best_mapping
 
@@ -82,7 +87,9 @@ class EfficiencyProfileDecimalTests(unittest.TestCase):
         control_cycles, control_mapping = run()
         self.assertTrue(math.isfinite(cycles))
         self.assertGreater(cycles, 0.0)
-        self.assertAlmostEqual(cycles, 3995.2052957023716, places=9)
+        raw_cycles, _ = run(original_ratios=True)
+        self.assertAlmostEqual(raw_cycles, 3995.2052957023716, places=9)
+        self.assertAlmostEqual(cycles, 3995.5636363636363, places=9)
         self.assertEqual(cycles, control_cycles)
         self.assertEqual(
             (mapping.l1_tile_M, mapping.l1_tile_N, mapping.l1_tile_K, mapping.l1_loop_order),

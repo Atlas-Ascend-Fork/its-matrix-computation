@@ -32,6 +32,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 - 先按 rank 归一化现有负轴索引，再确认每个轴恰好出现一次；非法、重复或越界轴统一抛 ValueError，增加 CPU 回归测试并说明规则。
 - 在任何比较与切片前按 rank 归一化负轴，并显式拒绝越界轴；增加 CPU 回归测试，记录负轴规则和边界行为。
 - 修正 L1 到 L0A/L0B 带宽效率曲线中丢失小数点的测量值。
+- 校验效率曲线输入，保留 L1→L0B 两个高流量点的原始带宽并将模型效率限制为 1（#18、#19）。
 
 ### Security
 

@@ -212,6 +212,8 @@ B: [1600, 1096]
 | 回归测试 | `python -m unittest src/test_efficiency_profile_decimals.py` | 带宽曲线小数精度、`exhaustive` 结果稳定性均通过 |
 | Bayes 预算校验 | `python src/test_bayes_n_calls.py` | `n_calls=10/15` 时实际采样次数与预算一致 |
 
+L1→L0B 效率封顶后，同一 `256×256` 穷举示例的仿真时延为 `2.159764 μs`，表中保留原测试记录。
+
 ### 2. 仿真精度对比（相对 Roofline 基线）
 
 在 70 组训练矩阵与 30 组测试矩阵上，对比 SimNPU（Ours）与 Roofline 基线模型的误差指标。数值越低表示仿真估计越贴近实测：
@@ -390,7 +392,9 @@ its-matrix-computation/
 - `data/l12L0A_efficiency.csv`
 - `data/l12L0B_efficiency.csv`
 
-修改效率数据时，应保留原始测量依据，并重新验证仿真结果。
+读取效率曲线时，`traffic_size(KB)` 必须是有限非负数，`efficiency` 必须在 (0, 1] 内。空表、缺列和非法数值会导致加载失败。阈值为 0 的首行可作为基准点。
+
+L1→L0B 的模型参考带宽为 220 GB/s。原表 60 KB、63.5 KB 两行的带宽分别为 220.06798、220.09394 GB/s，除以参考带宽得到 1.000309 和 1.000427。保留原带宽列，将两行用于仿真的效率设为 1，避免超过模型峰值。加载器不会自动截断新输入。修改效率数据时，应保留原始测量依据，并重新验证仿真结果。
 
 ### 测试矩阵
 
