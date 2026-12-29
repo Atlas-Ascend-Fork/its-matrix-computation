@@ -316,7 +316,11 @@ its-matrix-computation/
 │   ├── hardware.py                   # NPU 硬件结构与参数加载
 │   ├── modules.py                    # 计算、IO 与缓存等仿真模块
 │   ├── operators.py                  # Operator 基类与基础张量算子
+│   ├── elementwise.py                # 同形状二元逐元素算子的校验和成本统计
+│   ├── add.py                        # Add 形状推导与 NumPy 数值参考
 │   └── utils.py                      # Tensor、DataType 和辅助函数
+├── templates/                         # 可复制运行的算子开发和测试模板
+├── tests/                             # CPU 回归测试
 ├── data/
 │   ├── npu_910B1.json                # 昇腾 910B1 硬件配置
 │   ├── OUT2L1_efficiency.csv         # DRAM/OUT 到 L1 的带宽效率曲线
@@ -360,6 +364,12 @@ its-matrix-computation/
 ### `src/operators.py`
 
 定义算子通用基类，并提供 `Reshape`、`Concat` 和 `Transpose` 等基础张量操作。
+
+### `src/add.py` 与 `src/elementwise.py`
+
+`Add` 对两个同形状、同类型的 FP16 或 FP32 张量推导输出形状、加法次数和逻辑读写字节数。两个 `[2, 3]` 的 FP16 输入对应 6 次加法、读取 24 B、写入 12 B。支持标量和零长度轴，不支持广播或类型提升。`reference()` 可用 NumPy 检查小数组的结果。当前未建模设备时延。
+
+参见[算子开发与测试指南](docs/operator-development-guide.md)，其中提供 Add 调用示例、统计口径，以及如何复制[算子模板](templates/operator_template.py)和[测试模板](templates/test_operator_template.py)。
 
 ### `src/utils.py`
 
